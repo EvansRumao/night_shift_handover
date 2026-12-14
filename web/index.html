@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Night shift handover</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px system-ui,sans-serif;background:#eef1f4;color:#16212e}
+main{max-width:1200px;margin:auto;padding:20px}
+h1{margin:0 0 14px}h2{font-size:16px;margin:0 0 10px}
+section{background:#fff;border:1px solid #d5dbe2;border-radius:10px;padding:16px;margin-bottom:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.card{background:#fff;border:1px solid #d5dbe2;border-radius:10px;padding:12px}
+.card b{display:block;font-size:24px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #e6eaef}
+tbody tr{cursor:pointer}tbody tr:hover,tbody tr.on{background:#e3eefc}
+.scroll{max-height:320px;overflow:auto}
+canvas{display:block;width:100%}
+.tag{padding:1px 8px;border-radius:9px;font-size:12px;background:#fde2e0;color:#8c1c13}
+.tag.p{background:#f3e7d3;color:#6b4a12}
+.legend span{margin-right:14px}.legend i{display:inline-block;width:11px;height:11px;margin-right:4px}
+#tip{position:fixed;display:none;pointer-events:none;background:#16212e;color:#fff;padding:6px 10px;border-radius:6px;font-size:12px;z-index:9;white-space:nowrap}
+.views{display:flex;gap:6px;margin-bottom:10px}
+.views button{border:1px solid #c3ccd6;background:#fff;border-radius:16px;padding:5px 14px;cursor:pointer;font:inherit}
+.views button.on{background:#16212e;border-color:#16212e;color:#fff}
+.legend{margin-bottom:8px}.legend i{border-radius:3px}
+#mapbox{max-height:620px;overflow:auto;border:1px solid #d5dbe2;border-radius:8px}
+#axis{position:sticky;top:0;background:#fff;z-index:1}
+#map{cursor:crosshair}
+</style></head><body><main>
+<h1>Night shift handover</h1>
+<div class="cards" id="cards"></div>
+<section><h2>Incidents</h2>
+<label><input type="checkbox" id="unplanned"> Unplanned only</label>
+<div class="scroll"><table><thead><tr><th>Site</th><th>Start (UTC)</th><th>End (UTC)</th><th>Minutes</th><th>Cells</th><th>Type</th></tr></thead><tbody id="inc"></tbody></table></div></section>
+<section><h2>All cells over time</h2><div class="views"><button id="vAff" class="on">Affected cells</button><button id="vAll">All cells</button></div>
+<div class="legend" id="legend"></div>
+<div id="mapbox"><canvas id="axis"></canvas><canvas id="map"></canvas></div><div id="tip"></div></section>
+<section><h2>Sleeping-cell suspects</h2>
+<div class="scroll"><table><thead><tr><th>Cell</th><th>Vendor</th><th>Silent minutes</th><th>Expected traffic lost (GB)</th><th>First silent (UTC)</th></tr></thead><tbody id="sus"></tbody></table></div></section>
+<section><h2 id="title">Evidence</h2><div class="legend"><span><i style="background:#9aa5b1"></i>Day 1</span><span><i style="background:#1f6feb"></i>Day 2</span><span><i style="background:#f6d5a8"></i>Flagged silent</span> MB per 5 minutes, time of day on the x axis</div>
+<canvas id="chart"></canvas></section>
+<section><h2>By vendor</h2><table><thead><tr><th>Vendor</th><th>Cells</th><th>Traffic (GB)</th><th>Average PRB %</th></tr></thead><tbody id="ven"></tbody></table></section>
+</main>
+<script>
+const COL={u:'#d8eee0',d:'#d62828',p:'#b7894a',s:'#f77f00',x:'#8d99ae','.':'#ffffff'};
+const NAMES={u:'Up',d:'Down',p:'Down (planned)',s:'Sleeping suspect',x:'Decommissioned','.':'Missing row'};
+const $=id=>document.getElementById(id);
+const esc=v=>String(v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const get=u=>fetch(u).then(r=>{if(!r.ok)throw Error(u);return r.json()});
+const time=s=>new Date(s*1000).toISOString().slice(5,16).replace('T',' ');
+let S,G,cells,inc,sus,hi=null,cur=null,view='aff',rows=[],RH=18,LEFT=84;
+
+function fit(c,w,h){const r=devicePixelRatio||1;c.width=w*r;c.height=h*r;c.style.width=w+'px';c.style.height=h+'px';
+  const g=c.getContext('2d');g.scale(r,r);return g}
+const colX=(i,W)=>LEFT+i/S.intervals*(W-LEFT);
+function drawMap(){
+  const aff=view==='aff';
+  rows=aff?cells.filter(id=>G[id].includes('s')||inc.some(i=>i.cells.includes(id))):cells;
+  RH=aff?18:3;LEFT=aff?84:0;
+  const W=$('mapbox').clientWidth,H=rows.length*RH;
+  const g=fit($('map'),W,H),a=fit($('axis'),W,24);
+  g.font='11px system-ui';g.textBaseline='middle';
+  rows.forEach((id,y)=>{const s=G[id],h=aff?RH-3:RH,top=y*RH+(aff?1.5:0);
+    g.fillStyle=COL.u;g.fillRect(LEFT,top,W-LEFT,h);
+    let b=0;
+    for(let i=1;i<=s.length;i++)if(s[i]!==s[b]){const k=s[b];
+      if(k!=='u'){g.fillStyle=COL[k];const w=colX(i,W)-colX(b,W);g.fillRect(colX(b,W),top,k==='.'?w:Math.max(w,2),h)}
+      b=i}
+    if(aff){g.fillStyle='#16212e';g.fillText(id,6,top+h/2)}});
+  const off=S.t0%86400/300;
+  a.font='11px system-ui';a.fillStyle='#526174';a.textBaseline='middle';
+  const step=W<700?144:72;
+  for(let i=(step-off%step)%step;i<S.intervals;i+=step){const t=time(S.t0+i*300),x=colX(i,W);
+    a.fillText(t.endsWith('00:00')?t.slice(0,5):t.slice(6),x+3,12);a.fillRect(x,4,1,20);
+    g.fillStyle=t.endsWith('00:00')?'rgba(22,33,46,.7)':'rgba(22,33,46,.12)';g.fillRect(x,0,1,H)}
+  if(aff)a.fillText('Cell (UTC)',6,12);
+  if(hi){const ys=hi.cells.map(n=>rows.indexOf(n)).filter(n=>n>=0),x=colX((hi.start-S.t0)/300,W),w=colX((hi.end-S.t0)/300,W)-x;
+    if(ys.length){g.strokeStyle='#111';g.lineWidth=2;const top=Math.min(...ys)*RH;
+      g.strokeRect(x-3,top-1,w+6,(Math.max(...ys)+1)*RH-top+2)}}
+}
+function at(e){const r=$('map').getBoundingClientRect(),x=e.clientX-r.left;
+  return[rows[Math.floor((e.clientY-r.top)/RH)],x<LEFT?-1:Math.floor((x-LEFT)/(r.width-LEFT)*S.intervals)]}
+function setView(v){view=v;$('vAff').classList.toggle('on',v==='aff');$('vAll').classList.toggle('on',v==='all');drawMap();$('mapbox').scrollTop=0}
+
+async function show(id){
+  cur=id;const d=await get('/api/cell?id='+encodeURIComponent(id));if(cur!==id)return;
+  $('title').textContent='Evidence: '+id;
+  const c=$('chart'),W=c.width=c.clientWidth,H=c.height=240,g=c.getContext('2d'),day=288;
+  const max=Math.max(1,...d.series.filter(v=>v!==null));
+  const x=i=>40+i/(day-1)*(W-50),y=v=>H-20-v/max*(H-30);
+  const start=Math.floor(S.t0/86400)*86400,off=(S.t0-start)/300;
+  g.fillStyle='#f6d5a8';
+  for(let i=day;i<S.intervals;i++)if(d.grid[i]==='s')g.fillRect(x((i+off)%day),10,(W-50)/day+1,H-30);
+  [['#9aa5b1',0,Math.min(day,S.intervals)],['#1f6feb',day,S.intervals]].forEach(([col,a,b])=>{
+    g.strokeStyle=col;g.lineWidth=1.5;g.beginPath();let pen=false,last=-1;
+    for(let i=a;i<b;i++){const v=d.series[i],k=(i+off)%day;
+      if(v===null){pen=false;continue}
+      pen&&k>last?g.lineTo(x(k),y(v)):g.moveTo(x(k),y(v));pen=true;last=k}
+    g.stroke()});
+  g.fillStyle='#526174';g.font='11px system-ui';g.fillText(Math.round(max),2,14);g.fillText('0',24,H-20);
+  for(let h=0;h<24;h+=3)g.fillText(String(h).padStart(2,'0')+':00',x(h*12),H-5);
+}
+function incRows(){
+  const only=$('unplanned').checked,list=inc.filter(i=>!only||!i.planned);
+  $('inc').innerHTML=list.map((i,n)=>`<tr data-n="${n}"><td>${esc(i.site)}</td><td>${time(i.start)}</td><td>${time(i.end)}</td><td>${i.minutes}</td><td>${esc(i.cells.join(', '))}</td><td><span class="tag ${i.planned?'p':''}">${i.planned?'Planned':'Unplanned'}</span></td></tr>`).join('')||'<tr><td colspan=6>No incidents found.</td></tr>';
+  [...$('inc').querySelectorAll('tr[data-n]')].forEach(tr=>tr.onclick=()=>{
+    $('inc').querySelectorAll('tr').forEach(r=>r.classList.remove('on'));tr.classList.add('on');
+    hi=list[tr.dataset.n];drawMap();show(hi.cells[0]);$('mapbox').scrollTop=Math.max(0,rows.indexOf(hi.cells[0])*RH-200);$('mapbox').scrollIntoView({block:'nearest'})});
+}
+(async()=>{
+  [S,inc,sus,G]=await Promise.all(['summary','incidents','suspects','grid'].map(k=>get('/api/'+k)));
+  cells=Object.keys(G).sort();const m=S.summary;
+  $('cards').innerHTML=[['Traffic (GB)',m.total_gb],['Unplanned incidents',m.unplanned],['Planned incidents',m.planned],['Sleeping suspects',m.sleeping_suspects],['Average PRB %',m.prb_avg??'n/a'],['Cells',m.cells]].map(([k,v])=>`<div class="card">${k}<b>${v}</b></div>`).join('');
+  $('legend').innerHTML=Object.keys(COL).map(k=>`<span><i style="background:${COL[k]};border:1px solid #c3ccd6"></i>${NAMES[k]}</span>`).join('');
+  $('ven').innerHTML=Object.entries(S.vendors).map(([n,v])=>`<tr><td>${esc(n)}</td><td>${v.cells}</td><td>${v.gb}</td><td>${v.prb_avg??'n/a'}</td></tr>`).join('');
+  $('sus').innerHTML=sus.map(s=>`<tr data-c="${esc(s.cell)}"><td>${esc(s.cell)}</td><td>${esc(s.vendor)}</td><td>${s.minutes}</td><td>${s.expected_gb}</td><td>${time(s.periods[0].start)}</td></tr>`).join('')||'<tr><td colspan=5>No suspects found.</td></tr>';
+  [...$('sus').querySelectorAll('tr[data-c]')].forEach(tr=>tr.onclick=()=>{show(tr.dataset.c);$('chart').scrollIntoView({block:'nearest'})});
+  $('unplanned').onchange=incRows;incRows();drawMap();
+  $('vAff').onclick=()=>setView('aff');$('vAll').onclick=()=>setView('all');onresize=drawMap;
+  $('map').onmousemove=e=>{const[id,i]=at(e),t=$('tip');
+    if(!id||!G[id][i]){t.style.display='none';return}
+    t.textContent=`${id} · ${time(S.t0+i*300)} UTC · ${NAMES[G[id][i]]}`;t.style.display='block';
+    t.style.left=Math.min(e.clientX+14,innerWidth-t.offsetWidth-8)+'px';t.style.top=(e.clientY+14)+'px'};
+  $('map').onmouseleave=()=>$('tip').style.display='none';
+  $('map').onclick=e=>{const[id]=at(e);if(id){show(id);$('chart').scrollIntoView({behavior:'smooth',block:'nearest'})}};
+  show(sus[0]?.cell||inc[0]?.cells[0]||cells[0]);
+})().catch(e=>{$('cards').textContent='Could not load data: '+e.message});
+</script></body></html>
